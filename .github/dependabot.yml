@@ -18,13 +18,15 @@ updates:
     # gitignored neither happened, since widening a range that already admits the new
     # version is a no-op -- which is how `goblin` sat at a 0.10.5 floor against 0.10.7.
     groups:
-      # `windows` and `windows-core` are both direct dependencies, and `windows` vendors
-      # its own copy of `windows-core`. Bump one alone and Cargo resolves two incompatible
-      # copies: `win32k.rs`'s `load_library_no_resolve` returns `LoadLibraryExA`'s result
-      # -- an error type from the copy inside `windows` -- through a signature that names
-      # `windows_core::Error` from the direct dependency, and those stop being the same
-      # type. The pattern also covers any further `windows-*` crate promoted to a direct
-      # dependency.
+      # Only `windows` is a direct dependency now -- 346cc62 took `PSTR` and `Error` from
+      # `windows::core` instead of a direct `windows-core` -- but the group is kept for any
+      # `windows-*` crate promoted to one again. `windows` re-exports `windows-core` as
+      # `windows::core` at a version of its own choosing, so a direct pin bumped alone
+      # resolves a second, incompatible copy. That is how it broke before (#2):
+      # `win32k.rs`'s `load_library_no_resolve` returned `LoadLibraryExA`'s result -- an
+      # error type from the copy inside `windows` -- through a signature that named
+      # `windows_core::Error` from the direct dependency, and those stopped being the
+      # same type.
       windows:
         patterns:
           - "windows"

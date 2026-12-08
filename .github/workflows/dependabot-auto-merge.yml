@@ -1,10 +1,13 @@
 # Dependabot opens PRs that this repo's review requirement will not let it merge: ci goes green
 # and the PR then sits indefinitely, waiting for the one approving review a bot cannot give
 # itself. This workflow supplies that review and queues the merge, so a routine version bump
-# lands on its own instead of collecting in the queue until someone clears it by hand.
+# lands on its own instead of collecting in the queue until someone clears it by hand. It needs
+# the repository setting "Allow GitHub Actions to create and approve pull requests"; without it
+# the approval fails with "GitHub Actions is not permitted to approve pull requests".
 #
-# Major bumps are deliberately excluded. A semver-major change can compile, pass every test and
+# Breaking bumps are deliberately excluded. A breaking change can compile, pass every test and
 # still have altered behaviour under it, so those keep waiting for a person to read the diff.
+# "Breaking" is Cargo's definition, not Dependabot's label -- see the policy step below.
 
 name: Dependabot auto-merge
 
@@ -25,17 +28,50 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Dependabot's update type compares version components literally, so it calls `windows`
+      # 0.62 -> 0.101 a minor bump (#6). Cargo does not: below 1.0 the leftmost non-zero
+      # component is the breaking one, so that bump is as breaking as 1.x -> 2.x, and below 0.1
+      # every release is. Four of the five direct dependencies here are 0.x, so testing the
+      # update type for "major" alone protected only `thiserror`.
+      #
+      # This decides per dependency, and admits only what Cargo would resolve as compatible:
+      #   - a patch bump, unless the previous version is 0.0.x;
+      #   - a minor bump, if the previous version is 1.0 or later.
+      # It is an allowlist on purpose. An entry with no previous version (a grouped PR's later
+      # dependencies can arrive without one) or an update type Dependabot did not classify
+      # matches neither, so the PR waits for a person rather than passing by default. A step
+      # failure -- jq rejecting the metadata -- fails the job before either step below runs.
+      - name: Decide whether every bump is compatible
+        id: policy
+        env:
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          compatible=$(jq -r '
+            def prev: .prevVersion // "";
+            def compatible:
+              if .updateType == "version-update:semver-patch" then prev | test("^v?([1-9]|0\\.[1-9])")
+              elif .updateType == "version-update:semver-minor" then prev | test("^v?[1-9]")
+              else false end;
+            length > 0 and all(.[]; compatible)
+          ' <<<"$DEPS")
+          echo "compatible=$compatible" >> "$GITHUB_OUTPUT"
+          jq -r '.[] | "\(.dependencyName) \(.prevVersion) -> \(.newVersion) (\(.updateType))"' <<<"$DEPS"
+          echo "compatible: $compatible"
+
       - name: Approve the pull request
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        if: steps.policy.outputs.compatible == 'true'
         run: gh pr review --approve "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # --auto queues the merge behind required checks rather than merging immediately, so this
-      # does not race the ci run triggered by the same push.
+      # --auto holds the merge only for the branch's *required* checks. With none pending, gh
+      # does not enable auto-merge at all: it merges on the spot, before ci has finished, green
+      # or red. Format and both Build & test jobs are required on main for that reason, so a job
+      # added to ci.yml as a real gate has to be added to main's required checks too, or this
+      # merges straight past it.
       - name: Enable auto-merge
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        if: steps.policy.outputs.compatible == 'true'
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
